@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Painel ESP32 - EngLife</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <!-- Cliente MQTT via WebSocket Seguro (WSS) — funciona em HTTPS no GitHub Pages! -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <style>
+        body {
+            background: #f0f4f8;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            padding: 1.5rem 0 3rem;
+        }
+        .card-panel {
+            border: none;
+            border-radius: 16px;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.07);
+            transition: transform 0.2s, box-shadow 0.25s;
+        }
+        .card-panel.flash-update {
+            box-shadow: 0 0 0 3px rgba(46, 139, 87, 0.5), 0 6px 20px rgba(0, 0, 0, 0.08);
+        }
+        .header-bar {
+            background: linear-gradient(135deg, #2E8B57, #1e6b4a);
+            color: white;
+            border-radius: 16px;
+            padding: 1.25rem 1.5rem;
+            margin-bottom: 1.5rem;
+        }
+        .metric-value {
+            font-size: 2rem;
+            font-weight: 700;
+            color: #2c3e50;
+        }
+        .motor-visual {
+            width: 82px;
+            height: 82px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2.2rem;
+            margin: 0 auto 0.75rem;
+            transition: all 0.3s;
+            background: #e9ecef;
+            color: #6c757d;
+            border: 4px solid #dee2e6;
+        }
+        .motor-visual.ligado {
+            background: rgba(40, 167, 69, 0.15);
+            color: #198754;
+            border-color: #198754;
+            box-shadow: 0 0 18px rgba(25, 135, 84, 0.45);
+        }
+        .led-bulb {
+            width: 68px;
+            height: 68px;
+            border-radius: 50%;
+            margin: 0 auto 0.75rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.8rem;
+            background: #e9ecef;
+            color: #adb5bd;
+            border: 3px solid #ced4da;
+            transition: all 0.25s;
+        }
+        .led-bulb.led18-on {
+            background: #fff3cd;
+            color: #f59f00;
+            border-color: #f59f00;
+            box-shadow: 0 0 22px rgba(245, 159, 0, 0.75);
+        }
+        .led-bulb.led19-on {
+            background: #cfe2ff;
+            color: #0d6efd;
+            border-color: #0d6efd;
+            box-shadow: 0 0 22px rgba(13, 110, 253, 0.75);
+        }
+        .status-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 6px;
+        }
+        .dot-online  { background: #2ecc71; box-shadow: 0 0 8px #2ecc71; }
+        .dot-wait    { background: #f1c40f; }
+        .dot-offline { background: #e74c3c; }
+    </style>
+</head>
+<body>
+    <div class="container" style="max-width: 960px;">
+        <!-- Cabeçalho (sem precisar procurar IP!) -->
+        <div class="header-bar">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+                <div>
+                    <h4 class="mb-1 fw-bold">
+                        <i class="fas fa-microchip me-2"></i>Painel ESP32 — EngLife
+                    </h4>
+                    <div class="small opacity-90">
+                        <span id="connDot" class="status-dot dot-wait"></span>
+                        <span id="connText">Conectando ao canal do ESP32...</span>
+                        <span id="seqInfo" class="ms-2 opacity-75"></span>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="espOnlineBadge" class="badge bg-secondary px-3 py-2">ESP32: Aguardando...</span>
+                    <button class="btn btn-light btn-sm text-success fw-semibold" onclick="solicitarLeituraAgora()" title="Solicitar leitura imediata">
+                        <i class="fas fa-sync-alt"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Cartão de Dados do RTC (Data, Hora, Temperatura) + Intervalo -->
+        <div id="cardRTC" class="card card-panel mb-4">
+            <div class="card-body p-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+                    <h5 class="mb-0 fw-bold text-secondary">
+                        <i class="fas fa-clock text-success me-2"></i>Dados Recebidos do ESP32
+                    </h5>
+                    <div class="d-flex align-items-center gap-2">
+                        <label for="inputIntervalo" class="small text-muted mb-0">Enviar a cada:</label>
+                        <div class="input-group input-group-sm" style="width: 175px;">
+                            <input type="number" id="inputIntervalo" class="form-control" value="5" min="1" max="3600">
+                            <span class="input-group-text">seg</span>
+                            <button class="btn btn-success" onclick="alterarIntervalo()" title="Aplicar novo intervalo no ESP32">
+                                <i class="fas fa-check"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row text-center g-3">
+                    <div class="col-md-4">
+                        <div class="p-3 rounded-3 bg-light">
+                            <div class="small text-muted mb-1"><i class="far fa-calendar-alt me-1"></i>Data</div>
+                            <div id="valData" class="metric-value">--/--/----</div>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="p-3 rounded-3 bg-light">
+                            <div class="small text-muted mb-1"><i class="far fa-clock me-1"></i>Hora</div>
+                            <div id="valHora" class="metric-value">--:--:--</div>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="p-3 rounded-3 bg-light">
+                            <div class="small text-muted mb-1"><i class="fas fa-thermometer-half text-danger me-1"></i>Temperatura</div>
+                            <div id="valTemp" class="metric-value text-primary">-- °C</div>
+                            <div id="fonteTemp" class="small text-muted" style="font-size: 0.72rem;">&nbsp;</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex justify-content-between mt-2 small text-muted">
+                    <span id="espMeta"></span>
+                    <span>Último recebimento: <strong id="ultimaAtualizacaoTela">-</strong></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Controles: Motor + LED D18 + LED D19 -->
+        <div class="row g-4">
+            <!-- Motor (GPIO 26) -->
+            <div class="col-md-4">
+                <div class="card card-panel h-100">
+                    <div class="card-body text-center p-4 d-flex flex-column justify-content-between">
+                        <div>
+                            <h6 class="fw-bold text-secondary mb-3">Motor (D26)</h6>
+                            <div id="motorVisual" class="motor-visual">
+                                <i id="motorIcon" class="fas fa-cog"></i>
+                            </div>
+                            <div class="mb-2">
+                                <span id="motorBadge" class="badge bg-secondary px-3 py-2">DESLIGADO</span>
+                            </div>
+                            <div id="motorRestante" class="small text-muted mb-3">&nbsp;</div>
+                        </div>
+
+                        <div>
+                            <div class="input-group input-group-sm mb-2">
+                                <span class="input-group-text">Tempo (s)</span>
+                                <input type="number" id="inputTempoMotor" class="form-control" value="5" step="0.5" min="0.5" max="120">
+                            </div>
+                            <div class="d-grid gap-2">
+                                <button class="btn btn-success btn-sm fw-semibold" onclick="acionarMotor()">
+                                    <i class="fas fa-play me-1"></i>Acionar Motor
+                                </button>
+                                <button class="btn btn-outline-danger btn-sm" onclick="pararMotor()">
+                                    <i class="fas fa-stop me-1"></i>Parar Agora
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- LED D18 -->
+            <div class="col-md-4">
+                <div class="card card-panel h-100">
+                    <div class="card-body text-center p-4 d-flex flex-column justify-content-between">
+                        <div>
+                            <h6 class="fw-bold text-secondary mb-3">LED Pino D18</h6>
+                            <div id="led18Visual" class="led-bulb">
+                                <i class="fas fa-lightbulb"></i>
+                            </div>
+                            <div class="mb-3">
+                                <span id="led18Badge" class="badge bg-secondary px-3 py-2">DESLIGADO</span>
+                            </div>
+                        </div>
+                        <div class="d-grid gap-2">
+                            <button id="btnLed18" class="btn btn-warning btn-sm fw-semibold" onclick="alternarLed(18)">
+                                <i class="fas fa-power-off me-1"></i>Ligar LED D18
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- LED D19 -->
+            <div class="col-md-4">
+                <div class="card card-panel h-100">
+                    <div class="card-body text-center p-4 d-flex flex-column justify-content-between">
+                        <div>
+                            <h6 class="fw-bold text-secondary mb-3">LED Pino D19</h6>
+                            <div id="led19Visual" class="led-bulb">
+                                <i class="fas fa-lightbulb"></i>
+                            </div>
+                            <div class="mb-3">
+                                <span id="led19Badge" class="badge bg-secondary px-3 py-2">DESLIGADO</span>
+                            </div>
+                        </div>
+                        <div class="d-grid gap-2">
+                            <button id="btnLed19" class="btn btn-primary btn-sm fw-semibold" onclick="alternarLed(19)">
+                                <i class="fas fa-power-off me-1"></i>Ligar LED D19
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Mesmos tópicos configurados no esp32_painel_local.ino
+        const MQTT_WSS_URL   = 'wss://broker.emqx.io:8084/mqtt';
+        const TOPICO_ESTADO  = 'englife/rogerio140/esp32_test/estado';
+        const TOPICO_COMANDO = 'englife/rogerio140/esp32_test/comando';
+        const TOPICO_ONLINE  = 'englife/rogerio140/esp32_test/online';
+
+        let client = null;
+        let estadoAtual = { led18: false, led19: false, motor_ligado: false };
+
+        function setStatusBroker(estado, texto) {
+            const dot = document.getElementById('connDot');
+            const label = document.getElementById('connText');
+            dot.className = 'status-dot ' + (estado === 'ok' ? 'dot-online' : estado === 'wait' ? 'dot-wait' : 'dot-offline');
+            label.textContent = texto;
+        }
+
+        function setStatusESP(online) {
+            const badge = document.getElementById('espOnlineBadge');
+            badge.className = 'badge px-3 py-2 ' + (online ? 'bg-success' : 'bg-danger');
+            badge.textContent = online ? 'ESP32: ONLINE' : 'ESP32: OFFLINE';
+        }
+
+        function aplicarEstadoNaTela(data) {
+            estadoAtual = data;
+            setStatusESP(true);
+
+            // Atualiza Data, Hora e Temperatura
+            document.getElementById('valData').textContent = data.data || '--/--/----';
+            document.getElementById('valHora').textContent = data.hora || '--:--:--';
+            document.getElementById('valTemp').textContent =
+                (data.temperatura !== null && data.temperatura !== undefined)
+                    ? Number(data.temperatura).toFixed(2) + ' °C'
+                    : 'Sem sensor';
+            document.getElementById('fonteTemp').textContent = data.fonte_temp || '';
+            document.getElementById('seqInfo').textContent = `• Leitura #${data.seq || 0} (a cada ${data.intervalo_seg || 5}s)`;
+            document.getElementById('espMeta').textContent = data.ip ? `ESP32 IP: ${data.ip} | MAC: ${data.mac || ''}` : '';
+
+            if (data.nova_leitura) {
+                document.getElementById('ultimaAtualizacaoTela').textContent = new Date().toLocaleTimeString('pt-BR');
+                const card = document.getElementById('cardRTC');
+                card.classList.add('flash-update');
+                setTimeout(() => card.classList.remove('flash-update'), 500);
+            }
+
+            const inpInt = document.getElementById('inputIntervalo');
+            if (document.activeElement !== inpInt && data.intervalo_seg) {
+                inpInt.value = data.intervalo_seg;
+            }
+
+            // Motor
+            const motorVis = document.getElementById('motorVisual');
+            const motorIcon = document.getElementById('motorIcon');
+            const motorBadge = document.getElementById('motorBadge');
+            const motorRest = document.getElementById('motorRestante');
+            if (data.motor_ligado) {
+                motorVis.classList.add('ligado');
+                motorIcon.classList.add('fa-spin');
+                motorBadge.className = 'badge bg-success px-3 py-2';
+                motorBadge.textContent = 'ACIONADO';
+                motorRest.textContent = `Restante: ${Number(data.motor_restante_s || 0).toFixed(1)}s`;
+            } else {
+                motorVis.classList.remove('ligado');
+                motorIcon.classList.remove('fa-spin');
+                motorBadge.className = 'badge bg-secondary px-3 py-2';
+                motorBadge.textContent = 'DESLIGADO';
+                motorRest.innerHTML = '&nbsp;';
+            }
+
+            // LED D18
+            const led18Vis = document.getElementById('led18Visual');
+            const led18Badge = document.getElementById('led18Badge');
+            const btnLed18 = document.getElementById('btnLed18');
+            led18Vis.classList.toggle('led18-on', !!data.led18);
+            led18Badge.className = 'badge px-3 py-2 ' + (data.led18 ? 'bg-warning text-dark' : 'bg-secondary');
+            led18Badge.textContent = data.led18 ? 'LIGADO' : 'DESLIGADO';
+            btnLed18.innerHTML = `<i class="fas fa-power-off me-1"></i>${data.led18 ? 'Desligar' : 'Ligar'} LED D18`;
+
+            // LED D19
+            const led19Vis = document.getElementById('led19Visual');
+            const led19Badge = document.getElementById('led19Badge');
+            const btnLed19 = document.getElementById('btnLed19');
+            led19Vis.classList.toggle('led19-on', !!data.led19);
+            led19Badge.className = 'badge px-3 py-2 ' + (data.led19 ? 'bg-primary' : 'bg-secondary');
+            led19Badge.textContent = data.led19 ? 'LIGADO' : 'DESLIGADO';
+            btnLed19.innerHTML = `<i class="fas fa-power-off me-1"></i>${data.led19 ? 'Desligar' : 'Ligar'} LED D19`;
+        }
+
+        function enviarComando(obj) {
+            if (!client || !client.connected) {
+                alert('Aguardando conexão com o servidor MQTT...');
+                return;
+            }
+            client.publish(TOPICO_COMANDO, JSON.stringify(obj));
+        }
+
+        function alterarIntervalo() {
+            const seg = parseInt(document.getElementById('inputIntervalo').value, 10);
+            if (!seg || seg < 1 || seg > 3600) return alert('Informe um intervalo entre 1 e 3600 segundos.');
+            enviarComando({ acao: 'intervalo', intervalo_seg: seg });
+        }
+
+        function acionarMotor() {
+            const tempo = parseFloat(document.getElementById('inputTempoMotor').value);
+            if (!tempo || tempo <= 0) return alert('Informe um tempo válido em segundos.');
+            enviarComando({ acao: 'motor', tempo: tempo });
+        }
+
+        function pararMotor() {
+            enviarComando({ acao: 'motor', tempo: 0 });
+        }
+
+        function alternarLed(pino) {
+            const novoEstado = pino === 18 ? !estadoAtual.led18 : !estadoAtual.led19;
+            enviarComando({ acao: 'led', pino: pino, estado: novoEstado });
+        }
+
+        function solicitarLeituraAgora() {
+            enviarComando({ acao: 'sync' });
+        }
+
+        function iniciarConexaoMQTT() {
+            const clientId = 'EngLife_Web_' + Math.random().toString(16).slice(2, 10);
+            client = mqtt.connect(MQTT_WSS_URL, {
+                clientId: clientId,
+                clean: true,
+                reconnectPeriod: 3000
+            });
+
+            client.on('connect', () => {
+                setStatusBroker('ok', 'Conectado em tempo real (MQTT/WSS)');
+                client.subscribe([TOPICO_ESTADO, TOPICO_ONLINE]);
+            });
+
+            client.on('reconnect', () => {
+                setStatusBroker('wait', 'Reconectando...');
+            });
+
+            client.on('error', () => {
+                setStatusBroker('err', 'Erro de conexão');
+            });
+
+            client.on('message', (topic, message) => {
+                const txt = message.toString();
+                if (topic === TOPICO_ONLINE) {
+                    setStatusESP(txt.trim().toLowerCase() === 'online');
+                } else if (topic === TOPICO_ESTADO) {
+                    try {
+                        const data = JSON.parse(txt);
+                        aplicarEstadoNaTela(data);
+                    } catch (e) {
+                        console.error('Erro ao ler estado:', e);
+                    }
+                }
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', iniciarConexaoMQTT);
+    </script>
+</body>
+</html>
